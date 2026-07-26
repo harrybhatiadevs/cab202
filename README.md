@@ -1,75 +1,148 @@
-# CAB202 Assessment 2 – Simon on QUTy
+# Simon on QUTy
 
-## Project Overview
+An event-driven Simon memory game implemented in embedded C for the ATmega4809-based QUTy development board.
 
-This firmware implements the Simon game on the ATmega4809-based QUTy board using only on-chip peripherals (SPI, TCA0 PWM, TCB timers, ADC, UART). The implementation follows the 2025 Semester 2 specification, including UART gameplay commands, frequency/octave adjustment, pseudo-random sequence generation, adjustable playback delay, and SRAM-resident high-score tracking.
+The firmware coordinates button input, UART commands, a multiplexed seven-segment display, PWM audio, ADC-controlled timing, pseudo-random sequence generation, and an in-memory high-score table. It is structured as a hardware abstraction layer plus an explicit application state machine.
 
-## Student Configuration
+## Engineering highlights
 
-Update `include/config.h` before building:
+- Non-blocking finite-state machine for the complete game lifecycle
+- Interrupt-driven UART receive path and display multiplexing
+- Debounced physical button input
+- PWM tone generation with live frequency and octave adjustment
+- ADC-controlled playback delay from 250 ms to 2 seconds
+- LFSR-based deterministic sequence generation
+- UART and hardware-button gameplay handled through a shared event model
+- SRAM-resident top-five high-score table
+- Modular hardware abstraction for display, buzzer, buttons, clock, ADC, and UART
 
-- `STUDENT_ID_HEX` – the student number (n########) encoded as a 32-bit hexadecimal literal. Example: `n12345678` → `0x12345678`.
-- `STUDENT_ID_XY` – the decimal value of the last two digits of the student number (00–99).
+## Hardware and tools
 
-These values seed the LFSR and define the four base tone frequencies (400 + xy Hz anchor, octave offsets applied in `tones.c`).
+| Area | Technology |
+| --- | --- |
+| Microcontroller | AVR ATmega4809 |
+| Language | C |
+| Build system | PlatformIO |
+| Inputs | Four buttons, potentiometer, UART |
+| Outputs | Dual seven-segment display, buzzer, UART |
+| Peripherals | GPIO, SPI, TCA0, TCB0/1, ADC0, USART0 |
 
-## Build & Flash
+## Software architecture
 
-1. Install PlatformIO (>= 6) or use the PlatformIO core bundled with the CAB202 toolchain.
-2. From the project root run:
+```mermaid
+flowchart TD
+    MAIN["main.c"] --> FSM["Game FSM"]
+    BUTTONS["Button events"] --> FSM
+    UART["UART event queue"] --> FSM
+    ADC["ADC delay input"] --> FSM
+    FSM --> UI["Display UI"]
+    FSM --> TONES["Tone control"]
+    FSM --> SCORES["High-score table"]
+    UI --> HAL["Hardware abstraction layer"]
+    TONES --> HAL
+    BUTTONS --> HAL
+    UART --> HAL
+    ADC --> HAL
+```
 
-   ```sh
-   ~/.platformio/penv/bin/platformio run
-   ```
+The main loop repeatedly advances the state machine. Interrupt service routines handle time-critical UART reception, system ticks, and display refresh; higher-level gameplay remains in normal application code.
 
-   *(On Apple Silicon/macOS the `quty` platform package may not be downloadable—see below.)*
+## Game states
 
-3. Flash the generated firmware (e.g. onto `/dev/cu.usbmodemXXXX`) once a compatible CAB202 toolchain is available:
+```text
+RESET
+  └──> SIMON_TURN
+         └──> USER_TURN
+                ├── correct sequence ──> SUCCESS ──> SIMON_TURN
+                └── wrong input ──────> FAIL ─────> NAME_ENTRY / RESET
+```
 
-   ```sh
-   ~/.platformio/penv/bin/platformio run --target upload --upload-port <PORT>
-   ```
+## Build and flash
 
-4. Monitor UART output at 9600-8-N-1 if required:
+### Prerequisites
 
-   ```sh
-   ~/.platformio/penv/bin/platformio device monitor -b 9600
-   ```
+- A QUTy board or compatible ATmega4809 setup
+- PlatformIO 6 or newer
+- The QUTy PlatformIO platform/toolchain supplied for CAB202
 
-### PlatformIO Note (macOS Apple Silicon)
+### Student configuration
 
-The public `quty` PlatformIO package is not currently published for `darwin_arm64`. If the build step fails with `UnknownPackageError`, use an x86_64 environment (Rosetta shell or CI) or obtain the official CAB202 toolchain bundle from QUT before rerunning the build.
+Before building, update `include/config.h`:
 
-## Hardware Mapping
+- `STUDENT_ID_HEX` — student number encoded as a 32-bit hexadecimal literal
+- `STUDENT_ID_XY` — final two student-number digits as a decimal value from 0 to 99
 
-- **Buttons (S1–S4)** – PORTB pins PB3..PB0 with internal pull-ups enabled.
-- **7-Segment Display** – SPI0 (ALT1 routing) driving the 74HC595 latch on PA1, MOSI/SCK on PORTC, multiplexed via TCB1 at 2 kHz (each digit refreshed at 1 kHz).
-- **Potentiometer** – ADC0 channel AIN2 (PA2) sampled before every tone to recompute the 0.25–2.0 s playback delay.
-- **Buzzer** – TCA0 WO0 routed to PA5 generating 50 % duty-cycle PWM across the 20–20 kHz band.
-- **UART** – USART0 on PA0 (RX) / PA1 (TX) configured for 9600-8-N-1 with RX interrupt-driven buffering.
+These values seed the LFSR and determine the base tone frequencies required by the board specification.
 
-## Gameplay Summary
+### Commands
 
-- Simon sequences are generated on-the-fly with the specified 0xE2025CAB mask LFSR; the anchor state persists across games per Section B.
-- Playback timing always enforces 50 % on/off windows and reflects the current potentiometer position (re-sampled before each tone).
-- User inputs (buttons or UART keys) respect the “max(½ delay, key down)” rule; UART keystrokes are treated as instantaneous.
-- UART commands (Table 3 plus `INC FREQ`/`DEC FREQ`) are accepted concurrently with tone playback; frequency shifts apply immediately.
-- High-score entries are stored in SRAM (top five) and survive game resets until system reset. Name prompts enforce the 5 s inactivity timeouts.
+```bash
+pio run
+pio run --target upload --upload-port /dev/cu.usbmodemXXXX
+pio device monitor --baud 9600
+```
 
-## Gradescope / Autograder
+If `pio` is not on your path, use the executable in your PlatformIO environment:
 
-- Ensure all debugging prints are disabled—the firmware only emits the specified strings (`SUCCESS`, `GAME OVER`, high-score entries, and prompts).
-- Provide a screenshot or log of a successful `platformio run` from a supported environment if the local host cannot install the `quty` platform.
+```bash
+~/.platformio/penv/bin/platformio run
+```
 
-## File Structure Highlights
+UART uses `9600-8-N-1`.
 
-- `src/hal/` – peripheral abstractions (buttons, display, buzzer, ADC, clock, UART).
-- `src/lfsr.c` – pseudo-random step generation adhering to the assignment mask/seed rules.
-- `src/delay.c` – potentiometer to playback delay mapping (0.25–2.0 s, linear).
-- `src/tones.c` – frequency synthesis and octave shifts with 50 % PWM duty.
-- `src/ui.c` – segment patterns for gameplay, success/fail, and score display.
-- `src/uart.c` – command parser, name prompt handling, seed capture, and event queue.
-- `src/fsm.c` – main game state machine (RESET, SIMON_TURN, USER_TURN, SUCCESS, FAIL, NAME_ENTRY).
-- `src/highscore.c` – SRAM high-score table utilities.
+## Hardware mapping
 
-Keep this README up-to-date with any environment-specific steps (e.g. if using a custom upload script or alternative toolchain).
+| Component | Mapping |
+| --- | --- |
+| Buttons S1-S4 | `PORTB` pins `PB3..PB0`, internal pull-ups |
+| Seven-segment display | SPI0 alternate route through 74HC595; latch on `PA1` |
+| Display refresh | TCB1 at 2 kHz, giving 1 kHz per digit |
+| Potentiometer | ADC0 `AIN2` on `PA2` |
+| Buzzer | TCA0 `WO0` on `PA5`, 50% duty-cycle PWM |
+| UART | USART0, 9600 baud, interrupt-driven receive |
+
+## UART controls
+
+| Input | Action |
+| --- | --- |
+| `1` / `q` | Step 1 |
+| `2` / `w` | Step 2 |
+| `3` / `e` | Step 3 |
+| `4` / `r` | Step 4 |
+| `,` / `k` | Decrease frequency |
+| `.` / `l` | Increase frequency |
+| `0` / `p` | Reset |
+| `9` / `o` | Enter seed command |
+
+## Project structure
+
+```text
+include/
+├── fsm.h, lfsr.h, tones.h, highscore.h
+└── hal/                # hardware-facing interfaces
+src/
+├── main.c
+├── fsm.c              # game state machine
+├── lfsr.c             # sequence generator
+├── tones.c            # pitch and octave handling
+├── uart.c             # command parser and event queue
+├── highscore.c        # top-five score table
+├── ui.c               # segment patterns and feedback
+└── hal/               # AVR peripheral implementations
+```
+
+## Timing and state decisions
+
+- Game sequences are generated on demand instead of stored as an expanding array.
+- Playback uses separate tone-on and tone-off windows to avoid blocking the main loop.
+- The potentiometer is sampled before tones so speed changes affect the current game.
+- Physical buttons and UART commands converge into the same state-machine input path.
+- Manual cancellation-style states are not inferred; game transitions occur only from explicit events and timers.
+
+## Platform note
+
+The public QUTy PlatformIO package may not be available for Apple Silicon (`darwin_arm64`). If installation reports `UnknownPackageError`, use the official CAB202 toolchain or an x86_64 environment.
+
+## Project context
+
+This firmware was developed against the CAB202 assessment specification and requires course-specific hardware to run. The repository demonstrates low-level peripheral control and event-driven embedded design; it is not intended as a portable desktop implementation of Simon.
